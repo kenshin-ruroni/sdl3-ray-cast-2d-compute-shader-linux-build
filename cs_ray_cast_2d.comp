@@ -1,0 +1,180 @@
+/*
+
+it should be noted from the SDL_gpu docs :
+
+https://wiki.libsdl.org/SDL3/SDL_CreateGPUComputePipeline
+
+
+For SPIR-V shaders, use the following resource sets:
+
+    0: Sampled textures, followed by read-only storage textures, followed by read-only storage buffers
+    1: Read-write storage textures, followed by read-write storage buffers
+    2: Uniform buffers
+
+For DXBC and DXIL shaders, use the following register order:
+
+    (t[n], space0): Sampled textures, followed by read-only storage textures, followed by read-only storage buffers
+    (u[n], space1): Read-write storage textures, followed by read-write storage buffers
+    (b[n], space2): Uniform buffers
+
+For MSL/metallib, use the following order:
+
+    [[buffer]]: Uniform buffers, followed by read-only storage buffers, followed by read-write storage buffers
+    [[texture]]: Sampled textures, followed by read-only storage textures, followed by read-write storage textures
+
+
+*/
+
+struct Segment2d{
+
+//  points.xy = start point of segment
+// points.zw = end point of segment
+	uint id;
+	float2 start;
+	float2 end;
+};
+
+Texture2D<float4> in_image: register(t0, space0);
+
+StructuredBuffer<float4> segfloat4:register(t2, space0);
+StructuredBuffer<Segment2d> segments:register(t3, space0);
+
+
+SamplerState in_image_sampler : register(s0, space0);
+
+RWTexture2D<float4> out_image: register(u0, space1);
+
+
+cbuffer UBO : register(b0, space2)
+{
+    float4 teinte;
+    float2 mouse_position;
+};
+
+float cross_product2d(float2 v1, float2 v2)
+{
+	return v1.x*v2.y - v1.y*v2.x;
+};
+
+float2 vec2(float2 p0, float2 p1)
+{
+	float2 v;
+	v.x = p1.x-p0.x;
+	v.y = p1.y-p0.y;
+	return v;
+};
+
+/*
+	return -1 if no collision
+	return 0 if collision is on edge of segment
+	// return 1 if collision is inside segment
+*/
+int collision_segment_segment(uint2 pos,Segment2d segment_1,Segment2d segment_2)
+{
+
+	// end points of segment 1
+	float2 A = segment_1.start.xy;
+	float2 B = segment_1.end.xy;
+	
+	// end points of segment 2
+	float2 Ap = segment_2.start.xy;
+	float2 Bp = segment_2.end.xy;
+	
+	float2 ApA = vec2(Ap,A);
+	float2 AB = vec2(A,B);
+	float2 ApBp = vec2(Ap,Bp);
+	
+	float d = cross_product2d(AB,ApBp);
+	
+	if ( abs(d) < 0.000001 ){
+		// vecteurs AB et ApBp sont paralleles
+		// donc pas de collision possible
+		return -1;
+	}
+
+	float k = -cross_product2d(ApA,ApBp)/d;
+
+	float t = -cross_product2d(ApA,AB)/d;
+	// collision ssi k compris entre 0 et 1
+	if (k >=0.0 && k <=1.0 && t >=0.0 && t <= 1.0){
+		return 1;
+	};
+
+	return -1;
+
+};
+
+int ray_cast_2d(float2 fpos)
+{
+
+	int number_of_segments = (int) teinte.w;
+	
+	Segment2d ray;
+	ray.start = mouse_position;
+	ray.end = fpos;
+	
+
+	Segment2d segment ; //= segments[i];
+	for (int i = 0; i <number_of_segments;i++)
+	{
+		
+
+		segment.start = segfloat4[i].xy;
+		segment.end = segfloat4[i].zw;
+		
+		int collision_result = collision_segment_segment(fpos,ray,segment);
+		if(  collision_result != -1 )
+		{
+			return true;
+		}
+	}
+	return false;
+};
+
+float4 DrawLine(float2 curpixel, float2 a, float2 b, float lineThickness, float4 col)
+{
+    float2 p = curpixel;
+    float t = lineThickness;
+    float2 c = b - a;
+    float2 n = normalize(float2(-c.y, +c.x)); // normalized cross ab
+    float2 i = -(n * dot(n, p - a) * 2.0f); // inflected perp normal
+    float invdist2line = 1.0f - saturate((i.x * i.x + i.y * i.y) / (t * t)); // inverted distance of point to line.
+    return col * invdist2line * saturate(sign(dot(a - p, -c) * dot(b - p, c) + 0.001f)); // + 0.0001f  determine point is within segment.
+}
+
+[numthreads(8,8,1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+	float w, h;
+    in_image.GetDimensions(w, h);
+	float2 fpos = float2(id);
+
+	float2 texcoord = fpos / float2(w, h);
+    float4 inPixel = in_image.SampleLevel(in_image_sampler, texcoord, 0);
+
+	
+
+	float d = length( mouse_position - fpos );
+
+	float4 light = 1./(1 + 0.000005* d*d) *float4(teinte.xyz,1); 
+
+	float4 color_collision;
+	bool ray_collides = ray_cast_2d(fpos);
+
+	if ( ray_collides )
+	{
+		color_collision = inPixel *float4(0.01,0.01,0.01,1);
+	}
+	else{
+		color_collision = inPixel;
+	}
+
+	float4 polygons_color = float4(0,0,0,1);
+	for (int i = 0; i < int(teinte.w);i++){
+		float4 s = segfloat4[i];
+		polygons_color += DrawLine(id,s.xy,s.zw,5,float4(1,1,0,1)) * (1.0 - 0.95 * float(ray_collides));
+	}
+
+	out_image[id] = 0.5 *( color_collision  + polygons_color )* light;
+
+};
