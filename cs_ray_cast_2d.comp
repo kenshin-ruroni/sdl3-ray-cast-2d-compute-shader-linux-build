@@ -156,14 +156,14 @@ void main(uint3 id : SV_DispatchThreadID)
 
 	float d = length( mouse_position - fpos );
 
-	float4 light = 1./(1 + 0.000005* d*d) *float4(teinte.xyz,1); 
+	float4 light = 1./(1 + d*d/(450*450)) *float4(teinte.xyz,1); 
 
 	float4 color_collision;
 	bool ray_collides = ray_cast_2d(fpos);
 
 	if ( ray_collides )
 	{
-		color_collision = inPixel *float4(0.01,0.01,0.01,1);
+		color_collision = inPixel *float4(0.0,0.0,0.0,1);
 	}
 	else{
 		color_collision = inPixel;
@@ -172,9 +172,9 @@ void main(uint3 id : SV_DispatchThreadID)
 	float4 polygons_color = float4(0,0,0,1);
 	for (int i = 0; i < int(teinte.w);i++){
 		float4 s = segfloat4[i];
-		polygons_color += DrawLine(id,s.xy,s.zw,5,float4(1,1,0,1)) * (1.0 - 0.95 * float(ray_collides));
+		polygons_color += DrawLine(id,s.xy,s.zw,5,float4(1,1,0,1)) ;
 	}
 
-	out_image[id] = 0.5 *( color_collision  + polygons_color )* light;
+	out_image[id] = 0.5 *( color_collision  + polygons_color* (1.0 - float(ray_collides)) )* light;
 
 };
